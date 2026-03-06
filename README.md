@@ -1,146 +1,447 @@
-# _ai/ — Single Source of Truth for AI Tool Skills
+# ai-skills — Single Source of Truth for AI Tool Configurations
 
-This directory solves the duplication problem between `.gemini/` and `.windsurf/`. Edit skills, workflows, and fragments once here — a build script generates the tool-specific copies automatically.
+Write skills, workflows, rules, and commands **once** — a build system generates the correct format for each AI tool (Gemini, Windsurf, etc.) automatically.
 
-## How It Works
+This repo lives outside your project and is symlinked in. Everyone on the team shares the same skills.
+
+---
+
+## Table of Contents
+
+- [Quick Start](#quick-start)
+- [What Setup Installs](#what-setup-installs)
+- [Directory Structure](#directory-structure)
+- [Concepts](#concepts)
+  - [Skills](#skills)
+  - [Workflows](#workflows)
+  - [Fragments](#fragments)
+  - [Content](#content)
+  - [Targets](#targets)
+- [Build Pipeline](#build-pipeline)
+  - [Path Placeholder: `{{SKILLS_DIR}}`](#path-placeholder-skills_dir)
+  - [Escape Mechanism: `\{{}}`](#escape-mechanism-)
+  - [Include Directive: `{{include:...}}`](#include-directive-include)
+  - [Bidirectional Sync](#bidirectional-sync)
+- [Notifications](#notifications)
+  - [How They Work](#how-they-work)
+  - [Enable / Disable Notifications](#enable--disable-notifications)
+- [Linter](#linter)
+- [Creating and Editing Content](#creating-and-editing-content)
+  - [Using the Built-in AI Skills](#using-the-built-in-ai-skills)
+  - [Manual Creation](#manual-creation)
+- [Validation](#validation)
+- [Adding a New AI Tool Target](#adding-a-new-ai-tool-target)
+- [Cross-Skill Orchestration](#cross-skill-orchestration)
+- [Contributing (Adding to This Repo)](#contributing-adding-to-this-repo)
+- [Tests](#tests)
+- [Troubleshooting](#troubleshooting)
+
+---
+
+## Quick Start
+
+```bash
+# 1. Clone this repo somewhere on your machine
+git clone https://github.com/amitwitk/ai-skills.git ~/ai-skills
+
+# 2. Go to your project
+cd ~/IdeaProjects/zfab
+
+# 3. Run setup (one-time)
+sh ~/ai-skills/setup.sh
+```
+
+That's it. You're done.
+
+---
+
+## What Setup Installs
+
+`setup.sh` is a one-time script that sets up everything you need. Here's exactly what it does:
+
+| Step | What | Why |
+|------|------|-----|
+| 1 | Creates a symlink: `your-project/_ai` -> `~/ai-skills` | So the build system can find the source files |
+| 2 | Adds `_ai` to `.git/info/exclude` | Hides the symlink from git (local-only, not committed) |
+| 3 | Installs `fswatch` and `terminal-notifier` via Homebrew | fswatch watches for file changes; terminal-notifier sends macOS notifications |
+| 4 | Installs a **launchd agent** (background service) | Runs the file watcher automatically on login — you never have to start it manually |
+| 5 | Runs initial validation (lint + build + tests) | Confirms everything works |
+
+After setup, the watcher runs in the background. Every time you save a file in `_ai/`, `.gemini/skills/`, or `.windsurf/skills/`, the build runs automatically.
+
+---
+
+## Directory Structure
 
 ```
-_ai/
-├── build.sh                  # Generates target dirs from this source
-├── lint.sh                   # Validates all content before build (with file:line errors)
-├── validate.sh               # Runs lint + build + tests in one command
-├── reverse-sync.sh           # Syncs edits from target dirs back to _ai/
-├── watch.sh                  # Bidirectional file watcher (managed by launchd)
-├── test.sh                   # Automated tests for the build infrastructure
-├── targets/                  # Target configs (one .conf per AI tool)
+~/ai-skills/                    (this repo — the single source of truth)
+├── setup.sh                    # One-time setup for new users
+├── build.sh                    # Generates target dirs from source
+├── lint.sh                     # Validates content before build
+├── validate.sh                 # Runs lint + build + tests (one command)
+├── reverse-sync.sh             # Syncs edits from target dirs back here
+├── watch.sh                    # File watcher (managed by launchd)
+├── test.sh                     # 85 automated tests
+├── targets/                    # One .conf file per AI tool
 │   ├── gemini.conf
 │   └── windsurf.conf
-├── skills/                   # Shared skills → each target's skills dir
-├── workflows/                # Shared workflows → TOML or MD per target
-├── fragments/                # Reusable text blocks, included via {{include:fragments/...}}
-└── content/                  # Generic content (rules, prompts, etc.) with targets: and output: frontmatter
+├── skills/                     # Shared skills (each gets its own folder)
+│   ├── frontend-component-builder/
+│   │   ├── SKILL.md
+│   │   └── scripts/
+│   ├── frontend-test-architect/
+│   └── ...
+├── workflows/                  # Shared workflows (one .md per workflow)
+├── fragments/                  # Reusable text blocks
+├── content/                    # Rules, prompts, configs (per-target)
+└── .github/workflows/ci.yml   # CI — runs validation on every PR
 ```
 
-**Gemini-only tracked content** (catalog-expert, tilt-doctor, commands/, settings.json) is managed by git directly — `_ai/` doesn't touch it.
+In your project, it looks like this:
 
-## Key Features
-
-### Path Placeholder: `{{SKILLS_DIR}}`
-
-Skills reference scripts using `{{SKILLS_DIR}}`. The build replaces it per target:
-- `{{SKILLS_DIR}}/frontend-test-architect/scripts/run-test.sh`
-- becomes `.gemini/skills/frontend-test-architect/scripts/run-test.sh` (or `.windsurf/skills/...`)
-
-### Escape Mechanism: `\{{`
-
-Use `\{{` in source files to produce a literal `{{` in output without processing. This is essential for meta-skills that document template syntax:
-- `\{{SKILLS_DIR}}` in source → `{{SKILLS_DIR}}` in output (not resolved)
-- `\{{include:...}}` in source → `{{include:...}}` in output (not resolved)
-
-### Fragments: `{{include:fragments/...}}`
-
-Reusable text blocks shared across skills and workflows. Any file in `_ai/` can include a fragment:
-```markdown
-## After making changes
-
-{{include:fragments/lint-pipeline.md}}
 ```
-The build resolves the include inline — the fragment content replaces the directive.
+~/IdeaProjects/zfab/
+├── _ai -> ~/ai-skills          # Symlink (not tracked by git)
+├── .gemini/                     # Auto-generated by build
+│   ├── skills/
+│   └── commands/
+├── .windsurf/                   # Auto-generated by build
+│   ├── skills/
+│   └── workflows/
+└── ... (your project code)
+```
 
-Available fragments:
+---
 
-| Fragment | Purpose |
-|----------|---------|
-| `lint-pipeline.md` | Prettier + ESLint steps for code changes |
-| `plan-then-execute.md` | Universal 4-phase protocol: Understand → Plan → Execute → Verify |
-| `verify-work.md` | Post-implementation verification checklist |
-| `validate-ai-changes.md` | How to run `sh _ai/validate.sh` and verify output |
-| `fragment-extraction.md` | Instructions to identify and extract reusable patterns into fragments |
-| `related-skills-usage.md` | How to delegate to related skills |
-| `glab-project-detection.md` | Dynamic GitLab project path detection (replaces hardcoded paths) |
+## Concepts
 
-### Workflows (Gemini Commands + Windsurf Workflows)
+### Skills
 
-Write one markdown file with a `targets` field. The build generates the correct format per tool:
+Skills are instructions that teach an AI tool how to do a specific task. Each skill is a folder under `_ai/skills/` with a `SKILL.md` file and optional `scripts/`.
 
+**Structure:**
+```
+_ai/skills/my-skill/
+├── SKILL.md          # The skill definition (with frontmatter)
+└── scripts/          # Optional helper scripts
+    └── do-thing.sh
+```
+
+**SKILL.md format:**
 ```markdown
 ---
-description: My shared workflow
+name: my-skill
+description: What this skill does in one line
+---
+
+## Instructions for the AI
+
+Step-by-step instructions go here.
+Reference scripts with: {{SKILLS_DIR}}/my-skill/scripts/do-thing.sh
+```
+
+**Output:** The build copies each skill to every target:
+- `.gemini/skills/my-skill/SKILL.md`
+- `.windsurf/skills/my-skill/SKILL.md`
+
+**Available skills:**
+
+| Skill | Purpose |
+|-------|---------|
+| `frontend-functional-architect` | Break down UI requirements into component specs |
+| `frontend-inventory-mapper` | Map existing components and icons in the codebase |
+| `frontend-component-builder` | Build React components from specs |
+| `frontend-styling-specialist` | Apply design tokens and styling |
+| `frontend-test-architect` | Write tests for components |
+| `frontend-storybook-creator` | Create Storybook stories |
+| `frontend-pr-reviewer` | Review pull requests |
+| `frontend-pr-fix-comments` | Fix PR review comments |
+| `jira-frontend-engineer` | Implement a full Jira ticket end-to-end |
+| `open-pr` | Create and push a merge request |
+| `create-skill` | Create a new skill (meta-skill) |
+| `create-fragment` | Create a new fragment (meta-skill) |
+| `create-content` | Create new content (meta-skill) |
+| `create-workflow` | Create a new workflow (meta-skill) |
+| `edit-ai` | Edit existing _ai/ content (meta-skill) |
+
+### Workflows
+
+Workflows are multi-step processes (like "review this PR" or "refactor this file"). You write them once in Markdown, and the build converts them to the right format per tool.
+
+**Format:**
+```markdown
+---
+description: What this workflow does
 targets: [gemini, windsurf]
 ---
 
 ## Instructions
-Shared logic here...
+
+Steps go here...
 ```
 
-- **Gemini** → `.gemini/commands/my-workflow.toml` (TOML with `prompt = """..."""`)
-- **Windsurf** → `.windsurf/workflows/my-workflow.md` (MD with YAML frontmatter)
-- Extra frontmatter keys (like `auto_execution_mode`) are passed through to Windsurf only.
+**Output per target:**
+- **Gemini** -> `.gemini/commands/my-workflow.toml` (TOML format with `prompt = """..."""`)
+- **Windsurf** -> `.windsurf/workflows/my-workflow.md` (Markdown with YAML frontmatter)
 
-### Bidirectional Skill Sync
+You can target a single tool with `targets: [gemini]` or `targets: [windsurf]`.
+
+Extra frontmatter keys (like Windsurf's `auto_execution_mode`) are passed through to the appropriate target.
+
+### Fragments
+
+Fragments are reusable text blocks that get inlined into skills, workflows, or content at build time. They live in `_ai/fragments/` and are plain Markdown (no frontmatter).
+
+**Create a fragment:**
+```
+_ai/fragments/my-fragment.md
+```
+
+**Use it anywhere:**
+```markdown
+{{include:fragments/my-fragment.md}}
+```
+
+The build replaces the directive with the fragment's content inline.
+
+**Rules:**
+- Fragments must NOT have frontmatter (no `---` blocks)
+- Fragments cannot include other fragments (no nesting)
+
+**Available fragments:**
+
+| Fragment | Purpose |
+|----------|---------|
+| `plan-then-execute.md` | Universal 4-phase protocol: Understand -> Plan -> Execute -> Verify |
+| `verify-work.md` | Post-implementation verification checklist |
+| `validate-ai-changes.md` | Instructions for running validation after _ai/ changes |
+| `fragment-extraction.md` | Teaches AI to identify and extract reusable patterns into fragments |
+| `related-skills-usage.md` | How to delegate to related skills |
+| `lint-pipeline.md` | Prettier + ESLint steps for code changes |
+| `glab-project-detection.md` | Dynamic GitLab project path detection from git remote |
+
+### Content
+
+Content files are generic outputs (rules, prompts, configs) that go to specific paths in specific targets. Use this for anything that isn't a skill or workflow.
+
+**Format:**
+```markdown
+---
+targets: [windsurf]
+output: rules/my-rule.md
+description: What this rule does
+---
+
+Body goes here. Supports {{include:...}} and {{SKILLS_DIR}}.
+```
+
+- `targets:` — which tools get this file
+- `output:` — path relative to the target dir (e.g., `rules/my-rule.md` -> `.windsurf/rules/my-rule.md`)
+- All other frontmatter keys are preserved in the output
+- `targets:` and `output:` are stripped from the output
+
+### Targets
+
+A target is an AI tool that gets its own output directory. Each target has a config file in `_ai/targets/`:
+
+```bash
+# gemini.conf
+TARGET_DIR=.gemini          # Output directory in the project
+SKILLS_SUBDIR=skills        # Where skills go inside TARGET_DIR
+WORKFLOW_DIR=commands        # Where workflows go inside TARGET_DIR
+WORKFLOW_FORMAT=toml         # "toml" or "md"
+```
+
+```bash
+# windsurf.conf
+TARGET_DIR=.windsurf
+SKILLS_SUBDIR=skills
+WORKFLOW_DIR=workflows
+WORKFLOW_FORMAT=md
+```
+
+The build system reads these dynamically — adding a new AI tool is just adding a `.conf` file.
+
+---
+
+## Build Pipeline
+
+When you save a file, the watcher triggers this pipeline:
+
+```
+File saved -> fswatch detects change -> lint.sh -> build.sh -> notifications
+```
+
+If linting fails, the build is skipped and you get a notification with the error.
+
+### Path Placeholder: `{{SKILLS_DIR}}`
+
+Skills often reference their own scripts. Use `{{SKILLS_DIR}}` as a placeholder — the build resolves it per target:
+
+```markdown
+Run: sh {{SKILLS_DIR}}/frontend-test-architect/scripts/run-test.sh
+```
+
+Becomes:
+- `.gemini/skills/`: `sh .gemini/skills/frontend-test-architect/scripts/run-test.sh`
+- `.windsurf/skills/`: `sh .windsurf/skills/frontend-test-architect/scripts/run-test.sh`
+
+### Escape Mechanism: `\{{}}`
+
+Use `\{{` to produce a literal `{{` in output without processing. This is needed for meta-skills that document template syntax:
+
+- `\{{SKILLS_DIR}}` in source -> `{{SKILLS_DIR}}` in output (not resolved)
+- `\{{include:...}}` in source -> `{{include:...}}` in output (not resolved)
+
+### Include Directive: `{{include:...}}`
+
+Any file (skill, workflow, or content) can include a fragment:
+
+```markdown
+{{include:fragments/plan-then-execute.md}}
+```
+
+The build replaces this line with the full content of the fragment file.
+
+### Bidirectional Sync
+
+You can edit skills in any of these places:
 
 | You edit in... | What happens |
 |----------------|-------------|
-| `_ai/skills/` | Forward build → updates both `.gemini/skills/` and `.windsurf/skills/` |
-| `.gemini/skills/` (e.g., during a Gemini session) | Reverse sync → `_ai/skills/` → forward build → `.windsurf/skills/` |
-| `.windsurf/skills/` (e.g., during a Windsurf session) | Reverse sync → `_ai/skills/` → forward build → `.gemini/skills/` |
+| `_ai/skills/` | Forward build -> updates `.gemini/skills/` and `.windsurf/skills/` |
+| `.gemini/skills/` (during a Gemini session) | Reverse sync -> `_ai/skills/` -> forward build -> `.windsurf/skills/` |
+| `.windsurf/skills/` (during a Windsurf session) | Reverse sync -> `_ai/skills/` -> forward build -> `.gemini/skills/` |
 
-Reverse sync uses MD5 hashes to detect real external edits (ignores differences from escape resolution).
+The reverse sync uses MD5 hashes to detect real external edits (ignores changes caused by the build itself).
 
-### Linter
+---
 
-The linter validates all `_ai/` content before the build runs, with **file:line** error locations:
+## Notifications
+
+### How They Work
+
+The file watcher sends macOS notifications for build results using `terminal-notifier`:
+
+| Event | Notification | Sound |
+|-------|-------------|-------|
+| Lint or build fails | Error message with file:line details | Basso (error sound) |
+| Build succeeds | "All skills and workflows built successfully" | Glass (success sound) |
+
+Notifications are **deduplicated** — if the same status repeats (e.g., you save again without fixing the error), it won't spam you. Only status *changes* trigger a new notification.
+
+The current build status is always available at:
+```bash
+cat /tmp/ai-skills-build.status
+```
+
+### Enable / Disable Notifications
+
+**Disable notifications entirely:**
+
+Open System Settings -> Notifications -> terminal-notifier -> toggle off.
+
+This stops all macOS notifications from the watcher. The build still runs — you just won't see popups.
+
+**Disable notification sounds only:**
+
+System Settings -> Notifications -> terminal-notifier -> toggle off "Play sound for notifications".
+
+**Stop the watcher completely (disables auto-build too):**
+```bash
+launchctl unload ~/Library/LaunchAgents/com.ai-skills-watcher.*.plist
+```
+
+**Restart the watcher:**
+```bash
+launchctl load ~/Library/LaunchAgents/com.ai-skills-watcher.*.plist
+```
+
+**Check if the watcher is running:**
+```bash
+launchctl list | grep ai-skills
+```
+
+**View watcher logs:**
+```bash
+cat /tmp/com.ai-skills-watcher.*.log
+```
+
+---
+
+## Linter
+
+The linter validates all content before the build runs. Errors include **file:line** locations so you can jump straight to the problem.
 
 ```bash
 bash _ai/lint.sh
 ```
 
-Example output: `ERROR: skills/my-skill/SKILL.md:3 missing 'description:' in frontmatter`
+Example output:
+```
+ERROR: skills/my-skill/SKILL.md:3 missing 'description:' in frontmatter
+ERROR: workflows/my-workflow.md:5 unknown target 'curser' (valid: gemini, windsurf)
+```
 
-Checks performed:
-- **Skills:** frontmatter exists, `name:` and `description:` present, no hardcoded target paths, include references point to existing fragments
-- **Workflows:** frontmatter exists, `description:` and `targets:` present, target names are valid
-- **Content:** `targets:` and `output:` present, target names are valid
-- **Fragments:** no frontmatter (plain text only), no nested includes
-- **Target configs:** all required fields present, `WORKFLOW_FORMAT` is `toml` or `md`
+**What it checks:**
 
-The linter runs automatically before every build (wired into `watch.sh`). If linting fails, the build is skipped.
+| Type | Checks |
+|------|--------|
+| Skills | Frontmatter exists, `name:` and `description:` present, no hardcoded target paths, include references point to existing files |
+| Workflows | Frontmatter exists, `description:` and `targets:` present, target names are valid |
+| Content | `targets:` and `output:` present, target names are valid |
+| Fragments | No frontmatter, no nested includes |
+| Target configs | All required fields present, `WORKFLOW_FORMAT` is `toml` or `md` |
 
-### Notifications
+The linter runs automatically before every build. If it fails, the build is skipped.
 
-Build and lint results are reported via macOS notifications (using `terminal-notifier`):
+---
 
-- **Lint/build failure** → notification with file:line error details + Basso error sound
-- **Build success** → notification + Glass sound
-- **Deduplication** — same status doesn't re-notify (no spam)
-- **Status file** → `/tmp/ai-skills-build.status` (check with `cat /tmp/ai-skills-build.status`)
+## Creating and Editing Content
 
-### Meta-Skills
+### Using the Built-in AI Skills
 
-Built-in skills teach AI tools how to manage `_ai/` content:
+The easiest way to create or edit content is to ask your AI tool to do it. These meta-skills are available in both Gemini and Windsurf:
 
-| Skill | Purpose |
-|-------|---------|
-| `create-fragment` | Create reusable text blocks in `_ai/fragments/` |
-| `create-skill` | Create shared skills in `_ai/skills/` |
-| `create-content` | Create target-specific content in `_ai/content/` |
-| `create-workflow` | Create shared workflows in `_ai/workflows/` |
-| `edit-ai` | Edit existing skills, fragments, workflows, or content |
+| What you want | What to ask |
+|---------------|-------------|
+| Create a new skill | "Create a skill that does X" — uses the `create-skill` skill |
+| Create a new workflow | "Create a workflow for X" — uses the `create-workflow` skill |
+| Create a new fragment | "Create a fragment for X" — uses the `create-fragment` skill |
+| Create new content (rule/prompt) | "Create a rule that does X" — uses the `create-content` skill |
+| Edit existing content | "Edit the X skill to also do Y" — uses the `edit-ai` skill |
 
-All meta-skills follow the same pattern:
-1. Understand the request and check existing content
-2. **Analyze for reusable fragments** — extract shared patterns before writing
-3. Plan the change and present for approval
-4. Execute and **validate** (`sh _ai/validate.sh` — runs lint + build + tests)
+These meta-skills will:
+1. Check what already exists (avoids duplicates)
+2. Look for reusable patterns and create fragments if needed
+3. Show you the plan before making changes
+4. Validate everything after (`lint + build + tests`)
 
-### Cross-Skill Orchestration
+### Manual Creation
 
-Skills reference each other via **RELATED SKILLS** tables. For example, `component-builder` knows to invoke `inventory-mapper` before building and `styling-specialist` after. Key chains:
+If you prefer to create files manually:
 
-- **Design-to-code:** `functional-architect` → `inventory-mapper` → `component-builder` → `styling-specialist` → `test-architect` → `storybook-creator`
-- **Jira ticket:** `jira-frontend-engineer` orchestrates the full chain above
-- **PR workflow:** `open-pr` → `pr-reviewer` for self-review
-- **PR feedback:** `pr-fix-comments` → `test-architect` / `styling-specialist` as needed
+**New skill:**
+1. Create `_ai/skills/my-skill/SKILL.md` with frontmatter (`name:`, `description:`)
+2. Add instructions in the body
+3. Run `sh _ai/validate.sh` to check everything
+
+**New workflow:**
+1. Create `_ai/workflows/my-workflow.md` with frontmatter (`description:`, `targets:`)
+2. Add instructions in the body
+3. Run `sh _ai/validate.sh`
+
+**New fragment:**
+1. Create `_ai/fragments/my-fragment.md` (plain markdown, no frontmatter)
+2. Reference it with `{{include:fragments/my-fragment.md}}` in any skill/workflow/content
+3. Run `sh _ai/validate.sh`
+
+**New content:**
+1. Create `_ai/content/my-rule.md` with frontmatter (`targets:`, `output:`, plus any extra keys)
+2. Add body content
+3. Run `sh _ai/validate.sh`
+
+---
 
 ## Validation
 
@@ -150,130 +451,120 @@ Run all checks in one command:
 sh _ai/validate.sh
 ```
 
-This runs lint → build → tests sequentially, failing fast on the first error.
+This runs three stages sequentially, failing fast on the first error:
 
-## Auto-Rebuild Triggers
+1. **Lint** — validates frontmatter, references, and structure
+2. **Build** — generates all target directories
+3. **Tests** — 85 automated tests covering the entire build pipeline
 
-| Trigger | Mechanism |
-|---------|-----------|
-| Save a file in `_ai/`, `.gemini/skills/`, or `.windsurf/skills/` | `fswatch` + launchd (background, starts on login) |
-| `git pull` / merge | post-merge git hook (`.git/hooks/post-merge`) |
-| Manual | `sh _ai/build.sh` |
-
-## Setup (First Time)
-
-```bash
-# 1. Install dependencies
-brew install fswatch terminal-notifier
-
-# 2. Load the launchd watcher
-launchctl load ~/Library/LaunchAgents/com.amitwitk.ai-skills-watcher.plist
-
-# 3. Add _ai/ to local git exclude
-echo '_ai/' >> .git/info/exclude
-
-# 4. Run the initial validation
-sh _ai/validate.sh
-```
+---
 
 ## Adding a New AI Tool Target
 
-Create a config file at `_ai/targets/<toolname>.conf`:
+To support a new AI tool (e.g., Cursor), create a config file:
 
 ```bash
-# Example: cursor.conf
+# _ai/targets/cursor.conf
 TARGET_DIR=.cursor
 SKILLS_SUBDIR=skills
 WORKFLOW_DIR=commands
-WORKFLOW_FORMAT=toml   # "toml" or "md"
+WORKFLOW_FORMAT=toml    # "toml" or "md"
 ```
 
-That's it — no code changes needed. The build, reverse sync, linter, and watcher all read from `_ai/targets/*.conf` dynamically.
+No code changes needed. The build, reverse sync, linter, and watcher all read from `_ai/targets/*.conf` dynamically.
 
-For tool-specific content (rules, prompts, etc.), add files to `_ai/content/` with the appropriate `targets:` field.
-
-## Adding Content
-
-**Shared skill:**
-Edit `_ai/skills/<name>/SKILL.md`. Or edit directly in `.gemini/skills/` or `.windsurf/skills/` during a session — reverse sync handles it.
-
-**Shared workflow (both tools):**
-Create `_ai/workflows/my-workflow.md` with `targets: [gemini, windsurf]`.
-
-**Tool-specific workflow:**
-Use `targets: [windsurf]` or `targets: [gemini]`.
-
-**Generic content (rules, prompts, configs, etc.):**
-Create a file in `_ai/content/` with `targets:` and `output:` frontmatter:
-
-```markdown
----
-targets: [windsurf]
-output: rules/my-rule.md
-description: My rule description
-trigger: model_decision
 ---
 
-Rule body here. Supports {{include:...}} and {{SKILLS_DIR}}.
+## Cross-Skill Orchestration
+
+Skills reference each other via **RELATED SKILLS** tables. The AI tools know when to delegate:
+
+**Design-to-code chain:**
+```
+functional-architect -> inventory-mapper -> component-builder -> styling-specialist -> test-architect -> storybook-creator
 ```
 
-The `output:` path is relative to the target directory (e.g., `rules/my-rule.md` → `.windsurf/rules/my-rule.md`). All other frontmatter (except `targets:` and `output:`) is preserved in the output.
+**Full Jira ticket:**
+```
+jira-frontend-engineer (orchestrates the entire chain above)
+```
 
-**Reusable fragment:**
-Create `_ai/fragments/my-fragment.md`, then reference with `{{include:fragments/my-fragment.md}}` in any skill, workflow, or content file.
+**PR workflow:**
+```
+open-pr -> pr-reviewer (self-review)
+pr-fix-comments -> test-architect / styling-specialist (as needed)
+```
 
-**When a teammate adds a new skill upstream:**
-After `git pull`, it appears in `.gemini/skills/`. The build leaves it alone. Move it to `_ai/skills/` if you want it synced to both tools.
+---
+
+## Contributing (Adding to This Repo)
+
+Branch protection is enabled on `main`. To add or change something:
+
+1. Create a branch:
+   ```bash
+   cd ~/ai-skills
+   git checkout -b my-feature
+   ```
+
+2. Make your changes (add/edit skills, fragments, workflows, etc.)
+
+3. Validate locally:
+   ```bash
+   sh validate.sh
+   ```
+
+4. Commit and push:
+   ```bash
+   git add -A
+   git commit -m "feat: add my-new-skill"
+   git push -u origin my-feature
+   ```
+
+5. Open a PR on GitHub. CI will run `validate.sh` automatically. Merge once it passes.
+
+6. Everyone pulls the latest:
+   ```bash
+   cd ~/ai-skills
+   git pull
+   ```
+   The watcher detects the changes and rebuilds automatically.
+
+---
 
 ## Tests
-
-Run the test suite to verify the build infrastructure works correctly:
 
 ```bash
 sh _ai/test.sh
 ```
 
-85 tests covering: forward build, SKILLS_DIR replacement, escape mechanism, include resolution, TOML/MD workflow generation, extra frontmatter, single-target workflows, reverse sync, upstream skill preservation, script permissions, target config validation, generic content pipeline, workflow validation, and empty directory handling.
+85 tests covering:
+- Forward build (skills copied to all targets)
+- `{{SKILLS_DIR}}` replacement per target
+- Escape mechanism (`\{{` -> literal `{{`)
+- Include resolution (fragments inlined)
+- Workflow generation (TOML for Gemini, MD for Windsurf)
+- Extra frontmatter passthrough
+- Single-target workflows
+- Reverse sync (external edits detected and synced back)
+- Upstream skill preservation (unknown skills left alone)
+- Script permissions (execute bit preserved)
+- Target config validation
+- Content pipeline (rules, prompts)
+- Empty directory handling
+
+---
 
 ## Troubleshooting
 
-**Check watcher status:**
-```bash
-launchctl list | grep ai-skills
-```
-
-**View watcher logs:**
-```bash
-cat /tmp/ai-skills-watcher.log
-```
-
-**Check build status:**
-```bash
-cat /tmp/ai-skills-build.status
-```
-
-**Run full validation:**
-```bash
-sh _ai/validate.sh
-```
-
-**Run linter only:**
-```bash
-bash _ai/lint.sh
-```
-
-**Restart watcher:**
-```bash
-launchctl unload ~/Library/LaunchAgents/com.amitwitk.ai-skills-watcher.plist
-launchctl load ~/Library/LaunchAgents/com.amitwitk.ai-skills-watcher.plist
-```
-
-**Manual rebuild:**
-```bash
-sh _ai/build.sh
-```
-
-**See what upstream changed after a pull:**
-```bash
-git diff HEAD@{1} -- .gemini/ .windsurf/
-```
+| Problem | Solution |
+|---------|----------|
+| Watcher not running | `launchctl list \| grep ai-skills` — if missing, run `setup.sh` again |
+| No notifications | Check System Settings -> Notifications -> terminal-notifier |
+| Build fails silently | Check `cat /tmp/ai-skills-build.status` |
+| Lint errors | Run `bash _ai/lint.sh` and fix reported file:line errors |
+| Tests fail after changes | Run `sh _ai/validate.sh` to see which test broke |
+| Want to rebuild manually | `sh _ai/build.sh` |
+| Want to see watcher logs | `cat /tmp/com.ai-skills-watcher.*.log` |
+| Symlink broken after moving repo | Delete `_ai` symlink and re-run `setup.sh` |
+| Need to re-run setup | It's safe to run `setup.sh` multiple times — it's idempotent |
