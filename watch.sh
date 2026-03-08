@@ -4,7 +4,7 @@
 # Managed by launchd — should not need to be run manually.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOCK_FILE="/tmp/ai-skills-sync.lock"
 STATUS_FILE="/tmp/ai-skills-build.status"
 LAST_STATUS_FILE="/tmp/ai-skills-build.last-status"
